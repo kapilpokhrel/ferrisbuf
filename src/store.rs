@@ -1,4 +1,4 @@
-use core::{mem::MaybeUninit, slice};
+use core::{mem::MaybeUninit, ops::Range, slice};
 
 pub trait Store {
     type Item: Sized;
@@ -8,8 +8,16 @@ pub trait Store {
 
     /// # Safety
     /// The caller must ensure the returned slice is the only mutable alias to the store buffer.
-    unsafe fn mut_buffer_slice(&mut self) -> &mut [MaybeUninit<Self::Item>] {
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn mut_buffer_slice(&self) -> &mut [MaybeUninit<Self::Item>] {
         unsafe { slice::from_raw_parts_mut(self.as_mut_ptr(), self.capacity()) }
+    }
+
+    /// # Safety
+    /// The caller must ensure the returned slice is the only mutable alias to the store buffer.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn mut_buffer_slice_range(&self, r: Range<usize>) -> &mut [MaybeUninit<Self::Item>] {
+        unsafe { slice::from_raw_parts_mut(self.as_mut_ptr().add(r.start), r.len()) }
     }
 }
 
@@ -28,13 +36,22 @@ impl<T, const N: usize> Store for StaticArrStore<T, N> {
     }
 }
 
+#[allow(clippy::new_without_default)]
 impl<T, const N: usize> StaticArrStore<T, N> {
-    #[allow(clippy::new_without_default)]
-    pub fn new() -> Self {
-        let _data_slice = unsafe { MaybeUninit::<[MaybeUninit<T>; N]>::uninit().assume_init() };
-        Self { _data_slice }
+    pub const fn new() -> Self {
+        Self {
+            _data_slice: [const { MaybeUninit::<T>::uninit() }; N],
+        }
     }
 }
+
+//impl<T, const N: usize> StaticArrStore<T, N> {
+//    #[allow(clippy::new_without_default)]
+//    pub fn new() -> Self {
+//        let _data_slice = unsafe { MaybeUninit::<[MaybeUninit<T>; N]>::uninit().assume_init() };
+//        Self { _data_slice }
+//    }
+//}
 
 #[cfg(feature="alloc")]
 extern crate alloc;
