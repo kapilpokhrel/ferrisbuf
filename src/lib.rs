@@ -2,6 +2,7 @@
 pub mod store;
 pub mod local;
 pub mod spsc;
+mod lsync;
 
 use core::fmt::Debug;
 

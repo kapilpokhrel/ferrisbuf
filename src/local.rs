@@ -9,11 +9,7 @@ pub struct RbLocal<T: Store> {
 
 impl<T: Store> RbLocal<T> {
     pub fn new(s: T) -> Self {
-        RbLocal {
-            store: s,
-            write_idx: 0,
-            read_idx: 0,
-        }
+        RbLocal { store: s, write_idx: 0, read_idx: 0 }
     }
 
     pub fn capacity(&self) -> usize {
@@ -29,43 +25,28 @@ impl<T: Store> RbLocal<T> {
     }
 
     pub fn put(&mut self, t: T::Item) -> Option<BufError> {
-        match (self.write_idx + 1) % self.capacity() == self.read_idx {
-            true => Some(BufError::BufferFull),
-            false => {
-                let buf_slice = unsafe { self.store.mut_buffer_slice() };
-                buf_slice[self.write_idx].write(t);
-                self.advance_write_index();
-                None
-            }
+        if (self.write_idx + 1) % self.capacity() == self.read_idx {
+            return Some(BufError::BufferFull);
         }
+        self.store.write_slot(self.write_idx, t);
+        self.advance_write_index();
+        None
     }
 
     pub fn get(&mut self) -> Result<T::Item, BufError> {
-        match self.read_idx == self.write_idx {
-            true => Err(BufError::BufferEmpty),
-            false => {
-                let t = unsafe {
-                    let buf_slice =  self.store.mut_buffer_slice();
-                    let t = buf_slice[self.read_idx].assume_init_read();
-                    buf_slice[self.read_idx].assume_init_drop();
-                    t
-                };
-                self.advance_read_index();
-                Ok(t)
-            }
+        if self.read_idx == self.write_idx {
+            return Err(BufError::BufferEmpty);
         }
+        let t = unsafe { self.store.read_slot(self.read_idx) };
+        self.advance_read_index();
+        Ok(t)
     }
 }
 
 impl<T: Store> Drop for RbLocal<T> {
-    // #todo
-    // I think this is kinda inefficient to call mut_buffer_slice() everytime
     fn drop(&mut self) {
         while self.read_idx != self.write_idx {
-            unsafe {
-                let buf_slice = self.store.mut_buffer_slice();
-                buf_slice[self.read_idx].assume_init_drop();
-            }
+            unsafe { self.store.drop_slot(self.read_idx) };
             self.advance_read_index();
         }
     }
@@ -73,10 +54,15 @@ impl<T: Store> Drop for RbLocal<T> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(loom))]
     use super::*;
-    use crate::store::{StaticArrStore, VecStore};
+    #[cfg(not(loom))]
+    use crate::store::StaticArrStore;
+    #[cfg(not(loom))]
+    use crate::store::VecStore;
 
     #[test]
+    #[cfg(not(loom))]
     fn static_get_put() {
         let mut buf = RbLocal::new(StaticArrStore::<i32, 3>::new()); // actual size + 1
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));
@@ -91,6 +77,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(loom))]
     fn vec_get_put() {
         let mut buf = RbLocal::new(VecStore::<i32>::new(3)); // actual size + 1
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));

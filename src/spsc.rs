@@ -1,7 +1,6 @@
 use crate::store::Store;
 use crate::BufError;
-use core::{mem::MaybeUninit };
-use core::sync::atomic::{AtomicUsize, Ordering};
+use crate::lsync::atomic::{AtomicUsize, Ordering};
 
 pub struct RbSpsc<T: Store> {
     store: T,
@@ -10,6 +9,16 @@ pub struct RbSpsc<T: Store> {
 }
 
 impl<T: Store> RbSpsc<T> {
+    #[cfg(loom)]
+    pub fn new(s: T) -> Self {
+        RbSpsc {
+            store: s,
+            write_idx: AtomicUsize::new(0),
+            read_idx: AtomicUsize::new(0),
+        }
+    }
+
+    #[cfg(not(loom))]
     pub const fn new(s: T) -> Self {
         RbSpsc {
             store: s,
@@ -19,30 +28,24 @@ impl<T: Store> RbSpsc<T> {
     }
 
     pub fn split<'a>(&'a self) -> (Producer<'a, T>, Consumer<'a, T>) {
-        (
-            Producer{rb: self},
-            Consumer{rb: self},
-        )
+        (Producer { rb: self }, Consumer { rb: self })
     }
 
     pub fn capacity(&self) -> usize {
-        // actual capacity is N - 1, N is store capacity
-        // actual capacity is used when seperating filled and free slice
+        // actual capacity is N - 1, keeping one sentinel slot
         self.store.capacity() - 1
     }
 
     pub fn advance_write_index(&self, count: usize) {
-        // we use store capacity to calculate index
-        let mut write_index = self.write_index();
-        write_index = (write_index + count) & self.store.capacity();
-        self.write_idx.store(write_index, Ordering::Release);
+        // we use store's capacity to calculate index
+        let next = (self.write_index() + count) % self.store.capacity();
+        self.write_idx.store(next, Ordering::Release);
     }
 
     pub fn advance_read_index(&self, count: usize) {
-        // we use store capacity to calculate index
-        let mut read_index = self.read_index();
-        read_index = (read_index + count) & self.store.capacity();
-        self.read_idx.store(read_index, Ordering::Release);
+        // we use store's capacity to calculate index
+        let next = (self.read_index() + count) % self.store.capacity();
+        self.read_idx.store(next, Ordering::Release);
     }
 
     pub fn read_index(&self) -> usize {
@@ -52,82 +55,87 @@ impl<T: Store> RbSpsc<T> {
     pub fn write_index(&self) -> usize {
         self.write_idx.load(Ordering::Acquire)
     }
-
-    /// # Safety
-    /// todo!()
-    #[allow(clippy::mut_from_ref)]
-    pub unsafe fn get_free_slice(&self) -> (&mut [MaybeUninit<T::Item>], &mut [MaybeUninit<T::Item>]) {
-        unsafe {(
-            self.store.mut_buffer_slice_range(self.write_index()..self.capacity()),
-            self.store.mut_buffer_slice_range(0..self.read_index()),
-        )}
-    }
-
-    /// # Safety
-    /// todo!()
-    #[allow(clippy::mut_from_ref)]
-    pub unsafe fn get_filled_slice(&self) -> (&mut [MaybeUninit<T::Item>], &mut [MaybeUninit<T::Item>]) {
-        let read_index = self.read_index();
-        let write_index = self.write_index();
-        if write_index < read_index {
-            unsafe {(
-                self.store.mut_buffer_slice_range(read_index..self.capacity()),
-                self.store.mut_buffer_slice_range(0..write_index)
-            )}
-        } else {
-            unsafe {(
-                self.store.mut_buffer_slice_range(read_index..write_index),
-                self.store.mut_buffer_slice_range(0..0),
-            )}
-        }
-    }
 }
 
 impl<T: Store> Drop for RbSpsc<T> {
     fn drop(&mut self) {
-        let filled_buffer_slices = unsafe { self.get_filled_slice() };
-        for slot in filled_buffer_slices.0.iter_mut().chain(filled_buffer_slices.1) {
-            unsafe { slot.assume_init_drop() }
+        let mut idx = self.read_index();
+        let write_idx = self.write_index();
+        while idx != write_idx {
+            unsafe { self.store.drop_slot(idx) };
+            idx = (idx + 1) % self.store.capacity();
         }
     }
 }
 
-fn first_free_mut<'a, T>((a, b): (&'a mut [T], &'a mut [T])) -> Option<&'a mut T> {
-    a.first_mut().or_else(|| b.first_mut())
-}
-
 pub struct Producer<'a, T: Store> {
-    rb: &'a RbSpsc<T>
+    rb: &'a RbSpsc<T>,
 }
 
 impl<'a, T: Store> Producer<'a, T> {
     pub fn put(&self, t: T::Item) -> Option<BufError> {
-        let free_slices = unsafe { self.rb.get_free_slice() };
-        if let Some(slot) = first_free_mut(free_slices) {
-            slot.write(t);
-            self.rb.advance_write_index(1);
-            None
-        } else {
-            Some(BufError::BufferFull)
+        let write_idx = self.rb.write_index();
+        let read_idx = self.rb.read_index();
+        if (write_idx + 1) % self.rb.store.capacity() == read_idx {
+            return Some(BufError::BufferFull);
         }
+        self.rb.store.write_slot(write_idx, t);
+        self.rb.advance_write_index(1);
+        None
+    }
+
+    /// writes max(iter.len(), free slots) to a buffer, returns number of written items
+    /// update write index at once
+    pub fn put_many(&self, iter: impl IntoIterator<Item = T::Item>) -> usize {
+        let write_idx = self.rb.write_index();
+        let read_idx = self.rb.read_index();
+        let cap = self.rb.store.capacity();
+        let free = (read_idx + cap - write_idx - 1) % cap;
+
+        let mut count = 0;
+        for val in iter.into_iter().take(free) {
+            self.rb.store.write_slot((write_idx + count) % cap, val);
+            count += 1;
+        }
+        if count > 0 {
+            self.rb.advance_write_index(count);
+        }
+        count
     }
 }
 
 pub struct Consumer<'a, T: Store> {
-    rb: &'a RbSpsc<T>
+    rb: &'a RbSpsc<T>,
 }
 
 impl<'a, T: Store> Consumer<'a, T> {
     pub fn get(&self) -> Result<T::Item, BufError> {
-        let filled_slices = unsafe { self.rb.get_filled_slice() };
-        if let Some(slot) = first_free_mut(filled_slices) {
-            let t = unsafe { slot.assume_init_read() };
-            unsafe {slot.assume_init_drop()};
-            self.rb.advance_read_index(1);
-            Ok(t)
-        } else {
-            Err(BufError::BufferEmpty)
+        let read_idx = self.rb.read_index();
+        let write_idx = self.rb.write_index();
+        if read_idx == write_idx {
+            return Err(BufError::BufferEmpty);
         }
+        let t = unsafe { self.rb.store.read_slot(read_idx) };
+        self.rb.advance_read_index(1);
+        Ok(t)
+    }
+
+    /// pass all the readable items from buffer to f
+    /// update read index at once
+    pub fn drain_with(&self, mut f: impl FnMut(T::Item)) -> usize {
+        let read_idx = self.rb.read_index();
+        let write_idx = self.rb.write_index();
+        let cap = self.rb.store.capacity();
+        let filled = (write_idx + cap - read_idx) % cap;
+
+        for i in 0..filled {
+            let t = unsafe { self.rb.store.read_slot((read_idx + i) % cap) };
+            f(t);
+        }
+        if filled > 0 {
+            self.rb.advance_read_index(filled);
+        }
+        filled
     }
 }
 
@@ -136,8 +144,8 @@ mod tests {
     use super::*;
     use crate::store::StaticArrStore;
 
-
     #[test]
+    #[cfg(not(loom))]
     fn spsc_static_store() {
         let buf = RbSpsc::new(StaticArrStore::<i32, 3>::new()); // actual size + 1
         let (producer, consumer) = buf.split();
@@ -154,32 +162,94 @@ mod tests {
     }
 
     #[test]
-    fn test_spsc_threaded() {
-        use std::thread;
-        use std::time::Duration;
+    #[cfg(loom)]
+    fn test_spsc_loom_threaded() {
+        use loom::sync::Arc;
+        use loom::thread;
 
-        let buf = RbSpsc::new(StaticArrStore::<i32, 3>::new());
-        let (producer, consumer) = buf.split();
+        loom::model(|| {
+            let buf = Arc::new(RbSpsc::new(StaticArrStore::<i32, 3>::new())); // actual size + 1
 
-        thread::scope(|s| {
-            let _producer_handle = s.spawn(move || {
-                assert_eq!(producer.put(5), None);
-                assert_eq!(producer.put(10), None);
-                assert_eq!(producer.put(15), Some(BufError::BufferFull));
+            let producer_buf = buf.clone();
+            let prod_hndl = thread::spawn(move || {
+                let (producer, _) = producer_buf.split();
+                assert_eq!(producer.put(1), None);
+                assert_eq!(producer.put(2), None);
             });
 
-            let _consumer_handle = s.spawn(move || {
-                thread::sleep(Duration::from_millis(100));
-                assert_eq!(consumer.get(), Ok(5));
-                assert_eq!(consumer.get(), Ok(10));
-                assert_eq!(consumer.get(), Err(BufError::BufferEmpty));
+            let consumer_buf = buf.clone();
+            let cons_hndl = thread::spawn(move || {
+                let (_, consumer) = consumer_buf.split();
+
+                let mut n = 0;
+                let mut sum = 0;
+                while n < 2 {
+                    if let Ok(item) = consumer.get() {
+                        n += 1;
+                        sum += item;
+                    } else {
+                        thread::yield_now();
+                    }
+                }
+                assert_eq!(sum, 3);
             });
+
+            prod_hndl.join().unwrap();
+            cons_hndl.join().unwrap();
         });
     }
 
-    static STATIC_RB: RbSpsc<StaticArrStore<i32, 3>> = RbSpsc::new(StaticArrStore::<i32, 3>::new());
+    #[test]
+    #[cfg(loom)]
+    fn test_spsc_loom_threaded_freed() {
+        use loom::sync::Arc;
+        use loom::thread;
+
+        loom::model(|| {
+            let buf = Arc::new(RbSpsc::new(StaticArrStore::<i32, 3>::new())); // actual size + 1
+
+            // Fill both slots: write_idx=2, slots[0]=1, slots[1]=2
+            {
+                let (producer, _) = buf.split();
+                assert_eq!(producer.put(1), None);
+                assert_eq!(producer.put(2), None);
+            }
+
+            let producer_buf = buf.clone();
+            let prod_hndl = thread::spawn(move || {
+                let (producer, _) = producer_buf.split();
+                while let Some(BufError::BufferFull) = producer.put(3) {
+                    thread::yield_now();
+                }
+                while let Some(BufError::BufferFull) = producer.put(4) {
+                    thread::yield_now();
+                }
+            });
+
+            let consumer_buf = buf.clone();
+            let cons_hndl = thread::spawn(move || {
+                let (_, consumer) = consumer_buf.split();
+                let mut n = 0;
+                while n < 4 {
+                    if consumer.get().is_ok() {
+                        n += 1;
+                    } else {
+                        thread::yield_now();
+                    }
+                }
+            });
+
+            prod_hndl.join().unwrap();
+            cons_hndl.join().unwrap();
+        });
+    }
+
+    #[cfg(not(loom))]
+    static STATIC_RB: RbSpsc<StaticArrStore<i32, 3>> =
+        RbSpsc::new(StaticArrStore::<i32, 3>::new()); // actual size + 1
 
     #[test]
+    #[cfg(not(loom))]
     fn test_spsc_static() {
         let (producer, consumer) = STATIC_RB.split();
 

@@ -1,92 +1,169 @@
-use core::{mem::MaybeUninit, ops::Range, slice};
+use core::mem::MaybeUninit;
+#[cfg(not(loom))]
+use core::{ops::Range, slice};
+
+#[repr(transparent)]
+pub(crate) struct Slot<T> {
+    inner: crate::lsync::UnsafeCell<MaybeUninit<T>>,
+}
+
+unsafe impl<T: Send> Send for Slot<T> {}
+unsafe impl<T: Send> Sync for Slot<T> {}
+
+/// A ring buffer slot
+/// Wraps `loom::cell::UnsafeCell` under loom so the model checker can track concurrent accesses;
+/// uses `core::cell::UnsafeCell` otherwise.
+impl<T> Slot<T> {
+    // Need seperate fn for not loom because loom's UnsafeCell is not const fn
+    #[cfg(not(loom))]
+    pub(crate) const fn uninit() -> Self {
+        Slot { inner: core::cell::UnsafeCell::new(MaybeUninit::uninit()) }
+    }
+
+    #[cfg(loom)]
+    pub(crate) fn uninit() -> Self {
+        Slot { inner: loom::cell::UnsafeCell::new(MaybeUninit::uninit()) }
+    }
+
+    pub(crate) fn write(&self, val: T) {
+        #[cfg(not(loom))]
+        unsafe { (*self.inner.get()).write(val) };
+        #[cfg(loom)]
+        self.inner.with_mut(|p| unsafe { (*p).write(val) });
+    }
+
+    pub(crate) unsafe fn read(&self) -> T {
+        #[cfg(not(loom))]
+        unsafe { (*self.inner.get()).assume_init_read() }
+        #[cfg(loom)]
+        self.inner.with_mut(|p| unsafe { (*p).assume_init_read() })
+    }
+
+    pub(crate) unsafe fn drop_in_place(&self) {
+        #[cfg(not(loom))]
+        unsafe { (*self.inner.get()).assume_init_drop() };
+        #[cfg(loom)]
+        self.inner.with_mut(|p| unsafe { (*p).assume_init_drop() });
+    }
+}
 
 pub trait Store {
     type Item: Sized;
 
-    fn as_mut_ptr(&self) -> *mut MaybeUninit<Self::Item>;
     fn capacity(&self) -> usize;
-
+    fn write_slot(&self, index: usize, value: Self::Item);
     /// # Safety
-    /// The caller must ensure the returned slice is the only mutable alias to the store buffer.
-    #[allow(clippy::mut_from_ref)]
-    unsafe fn mut_buffer_slice(&self) -> &mut [MaybeUninit<Self::Item>] {
-        unsafe { slice::from_raw_parts_mut(self.as_mut_ptr(), self.capacity()) }
-    }
-
+    /// slot at the given index must be initialized.
+    unsafe fn read_slot(&self, index: usize) -> Self::Item;
     /// # Safety
-    /// The caller must ensure the returned slice is the only mutable alias to the store buffer.
+    /// slot at the given index must be initialized.
+    unsafe fn drop_slot(&self, index: usize);
+
+    // if we ever need it to work with slices
+    #[cfg(not(loom))]
+    fn as_uninit_ptr(&self) -> *mut MaybeUninit<Self::Item>;
+
+    /// just here if we ever need it
+    /// # Safety
+    /// range must be a within the store's capacity.
+    #[cfg(not(loom))]
     #[allow(clippy::mut_from_ref)]
-    unsafe fn mut_buffer_slice_range(&self, r: Range<usize>) -> &mut [MaybeUninit<Self::Item>] {
-        unsafe { slice::from_raw_parts_mut(self.as_mut_ptr().add(r.start), r.len()) }
+    unsafe fn slice_range(&self, r: Range<usize>) -> &mut [MaybeUninit<Self::Item>] {
+        unsafe { slice::from_raw_parts_mut(self.as_uninit_ptr().add(r.start), r.len()) }
     }
 }
 
 pub struct StaticArrStore<T, const N: usize> {
-    _data_slice: [MaybeUninit<T>; N],
+    slots: [Slot<T>; N],
 }
 
 impl<T, const N: usize> Store for StaticArrStore<T, N> {
     type Item = T;
-    fn as_mut_ptr(&self) -> *mut MaybeUninit<Self::Item> {
-        self._data_slice.as_ptr() as *mut MaybeUninit<Self::Item>
-    }
 
     fn capacity(&self) -> usize {
         N
     }
+
+    fn write_slot(&self, index: usize, value: T) {
+        self.slots[index].write(value);
+    }
+
+    unsafe fn read_slot(&self, index: usize) -> T {
+        unsafe { self.slots[index].read() }
+    }
+
+    unsafe fn drop_slot(&self, index: usize) {
+        unsafe { self.slots[index].drop_in_place() }
+    }
+
+    #[cfg(not(loom))]
+    fn as_uninit_ptr(&self) -> *mut MaybeUninit<T> {
+        // [Slot<T>; N] has the same layout as [MaybeUninit<T>; N]
+        // and this cast is valid.
+        self.slots.as_ptr() as *mut MaybeUninit<T>
+
+    }
 }
 
 #[allow(clippy::new_without_default)]
+#[cfg(not(loom))]
 impl<T, const N: usize> StaticArrStore<T, N> {
     pub const fn new() -> Self {
-        Self {
-            _data_slice: [const { MaybeUninit::<T>::uninit() }; N],
-        }
+        Self { slots: [const { Slot::uninit() }; N] }
     }
 }
 
-//impl<T, const N: usize> StaticArrStore<T, N> {
-//    #[allow(clippy::new_without_default)]
-//    pub fn new() -> Self {
-//        let _data_slice = unsafe { MaybeUninit::<[MaybeUninit<T>; N]>::uninit().assume_init() };
-//        Self { _data_slice }
-//    }
-//}
+#[allow(clippy::new_without_default)]
+#[cfg(loom)]
+impl<T, const N: usize> StaticArrStore<T, N> {
+    pub fn new() -> Self {
+        Self { slots: core::array::from_fn(|_| Slot::uninit()) }
+    }
+}
 
-#[cfg(feature="alloc")]
+#[cfg(feature = "alloc")]
 extern crate alloc;
 
-#[cfg(feature="alloc")]
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-#[cfg(feature="alloc")]
+#[cfg(feature = "alloc")]
 pub struct VecStore<T> {
-    _data_slice: Vec<MaybeUninit<T>>,
-    capacity: usize,
+    slots: Vec<Slot<T>>,
 }
 
-#[cfg(feature="alloc")]
+#[cfg(feature = "alloc")]
 impl<T> Store for VecStore<T> {
     type Item = T;
-    fn as_mut_ptr(&self) -> *mut MaybeUninit<Self::Item> {
-        self._data_slice.as_ptr() as *mut MaybeUninit<Self::Item>
-    }
 
     fn capacity(&self) -> usize {
-        self.capacity
+        self.slots.len()
+    }
+
+    fn write_slot(&self, index: usize, value: T) {
+        self.slots[index].write(value);
+    }
+
+    unsafe fn read_slot(&self, index: usize) -> T {
+        unsafe { self.slots[index].read() }
+    }
+
+    unsafe fn drop_slot(&self, index: usize) {
+        unsafe { self.slots[index].drop_in_place() }
+    }
+
+    #[cfg(not(loom))]
+    fn as_uninit_ptr(&self) -> *mut MaybeUninit<T> {
+        // [Slot<T>; N] has the same layout as [MaybeUninit<T>; N]
+        // and this cast is valid.
+        self.slots.as_ptr() as *mut MaybeUninit<T>
+
     }
 }
 
-#[cfg(feature="alloc")]
+#[cfg(feature = "alloc")]
 impl<T> VecStore<T> {
     pub fn new(n: usize) -> Self {
-        let mut _data_slice = Vec::with_capacity(n);
-        for _ in 0..n {
-            _data_slice.push(MaybeUninit::uninit());
-        }
-        Self {
-            _data_slice,
-            capacity: n,
-        }
+        Self { slots: (0..n).map(|_| Slot::uninit()).collect() }
     }
 }
