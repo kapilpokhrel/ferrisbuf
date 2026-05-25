@@ -16,11 +16,11 @@ impl<T: Store> RbLocal<T> {
         self.store.capacity()
     }
 
-    pub fn advance_write_index(&mut self) {
+    fn advance_write_index(&mut self) {
         self.write_idx = (self.write_idx + 1) % self.capacity();
     }
 
-    pub fn advance_read_index(&mut self) {
+    fn advance_read_index(&mut self) {
         self.read_idx = (self.read_idx + 1) % self.capacity();
     }
 
@@ -66,6 +66,7 @@ mod tests {
     fn static_get_put() {
         let mut buf = RbLocal::new(StaticArrStore::<i32, 3>::new()); // actual size + 1
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));
+
         assert_eq!(buf.put(5), None);
         assert_eq!(buf.put(10), None);
         assert_eq!(buf.put(15), Some(BufError::BufferFull));
@@ -81,6 +82,7 @@ mod tests {
     fn vec_get_put() {
         let mut buf = RbLocal::new(VecStore::<i32>::new(3)); // actual size + 1
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));
+
         assert_eq!(buf.put(5), None);
         assert_eq!(buf.put(10), None);
         assert_eq!(buf.put(15), Some(BufError::BufferFull));

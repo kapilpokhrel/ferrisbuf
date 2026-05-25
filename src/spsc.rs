@@ -36,23 +36,23 @@ impl<T: Store> RbSpsc<T> {
         self.store.capacity() - 1
     }
 
-    pub fn advance_write_index(&self, count: usize) {
+    fn advance_write_index(&self, count: usize) {
         // we use store's capacity to calculate index
         let next = (self.write_index() + count) % self.store.capacity();
         self.write_idx.store(next, Ordering::Release);
     }
 
-    pub fn advance_read_index(&self, count: usize) {
+    fn advance_read_index(&self, count: usize) {
         // we use store's capacity to calculate index
         let next = (self.read_index() + count) % self.store.capacity();
         self.read_idx.store(next, Ordering::Release);
     }
 
-    pub fn read_index(&self) -> usize {
+    fn read_index(&self) -> usize {
         self.read_idx.load(Ordering::Acquire)
     }
 
-    pub fn write_index(&self) -> usize {
+    fn write_index(&self) -> usize {
         self.write_idx.load(Ordering::Acquire)
     }
 }
@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     #[cfg(not(loom))]
-    fn spsc_static_store() {
+    fn spsc_arr_store() {
         let buf = RbSpsc::new(StaticArrStore::<i32, 3>::new()); // actual size + 1
         let (producer, consumer) = buf.split();
 
@@ -162,8 +162,23 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(loom))]
+    fn spsc_putmany_and_drain() {
+        let buf = RbSpsc::new(StaticArrStore::<i32, 4>::new()); // actual size + 1
+        let (producer, consumer) = buf.split();
+
+        assert_eq!(producer.put_many(0..10), 3);
+
+        let mut sum = 0;
+        consumer.drain_with(|x| {
+            sum += x;
+        });
+        assert_eq!(sum, 3);
+    }
+
+    #[test]
     #[cfg(loom)]
-    fn test_spsc_loom_threaded() {
+    fn spsc_loom_threaded() {
         use loom::sync::Arc;
         use loom::thread;
 
@@ -201,7 +216,7 @@ mod tests {
 
     #[test]
     #[cfg(loom)]
-    fn test_spsc_loom_threaded_freed() {
+    fn spsc_loom_threaded_freed() {
         use loom::sync::Arc;
         use loom::thread;
 
@@ -250,7 +265,7 @@ mod tests {
 
     #[test]
     #[cfg(not(loom))]
-    fn test_spsc_static() {
+    fn spsc_static_rb() {
         let (producer, consumer) = STATIC_RB.split();
 
         assert_eq!(producer.put(5), None);
