@@ -27,6 +27,7 @@ impl<T: Store> RbSpsc<T> {
         }
     }
 
+    // todo! we need to store some kind os splitted/not splitted check, to not allow splitting again
     pub fn split<'a>(&'a self) -> (Producer<'a, T>, Consumer<'a, T>) {
         (Producer { rb: self }, Consumer { rb: self })
     }
@@ -187,6 +188,9 @@ mod tests {
 
             let producer_buf = buf.clone();
             let prod_hndl = thread::spawn(move || {
+
+                // Previously mentioned; todo! we need to store some kind os splitted/not splitted check, to not allow splitting again
+                // Buf it might cause a problem here
                 let (producer, _) = producer_buf.split();
                 assert_eq!(producer.put(1), None);
                 assert_eq!(producer.put(2), None);
