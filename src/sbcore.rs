@@ -1,5 +1,6 @@
 use crate::store::Store;
 use crate::lsync::atomic::{AtomicUsize, Ordering};
+use crate::BufError;
 
 pub struct SharedRbCore<T: Store> {
     store: T,
@@ -69,5 +70,67 @@ impl<T: Store> core::ops::Deref for SharedRbCore<T> {
 
     fn deref(&self) -> &Self::Target {
         &self.store
+    }
+}
+
+pub struct SharedRbCoreSc<T: Store> {
+    core: SharedRbCore<T>
+}
+
+impl<T: Store> SharedRbCoreSc<T> {
+    #[cfg(loom)]
+    pub fn new(s: T) -> Self {
+        Self {
+            core: SharedRbCore::new(s),
+        }
+    }
+
+    #[cfg(not(loom))]
+    pub const fn new(s: T) -> Self {
+        Self {
+            core: SharedRbCore::new(s),
+        }
+    }
+
+    fn advance_read_index(&self, count: usize) {
+        let next = (self.read_index() + count) % self.bound();
+        self.read_idx.store(next, Ordering::Release);
+    }
+
+    pub fn get(&self) -> Result<T::Item, BufError> {
+        let read_idx = self.read_index_relaxed();
+        let write_idx = self.write_index();
+        if read_idx == write_idx {
+            return Err(BufError::BufferEmpty);
+        }
+        let t = unsafe { self.read_slot(read_idx) };
+        self.advance_read_index(1);
+        Ok(t)
+    }
+
+    /// pass all the readable items from buffer to f
+    /// update read index at once
+    pub fn drain_with(&self, mut f: impl FnMut(T::Item)) -> usize {
+        let read_idx = self.read_index_relaxed();
+        let write_idx = self.write_index();
+        let bound = self.bound();
+        let filled = (write_idx + bound - read_idx) % bound;
+
+        for i in 0..filled {
+            let t = unsafe { self.read_slot((read_idx + i) % bound) };
+            f(t);
+        }
+        if filled > 0 {
+            self.advance_read_index(filled);
+        }
+        filled
+    }
+}
+
+impl<T: Store> core::ops::Deref for SharedRbCoreSc<T> {
+    type Target = SharedRbCore<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
     }
 }
