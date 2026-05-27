@@ -12,20 +12,32 @@ impl<T: Store> RbLocal<T> {
         RbLocal { store: s, write_idx: 0, read_idx: 0 }
     }
 
+    fn read_index(&self) -> usize {
+        self.read_idx
+    }
+
+    fn write_index(&self) -> usize {
+        self.write_idx
+    }
+
     pub fn capacity(&self) -> usize {
+        self.store.capacity() - 1
+    }
+
+    pub fn bound(&self) -> usize {
         self.store.capacity()
     }
 
     fn advance_write_index(&mut self) {
-        self.write_idx = (self.write_idx + 1) % self.capacity();
+        self.write_idx = (self.write_idx + 1) % self.bound();
     }
 
     fn advance_read_index(&mut self) {
-        self.read_idx = (self.read_idx + 1) % self.capacity();
+        self.read_idx = (self.read_idx + 1) % self.bound();
     }
 
     pub fn put(&mut self, t: T::Item) -> Option<BufError> {
-        if (self.write_idx + 1) % self.capacity() == self.read_idx {
+        if (self.write_idx + 1) % self.bound() == self.read_idx {
             return Some(BufError::BufferFull);
         }
         self.store.write_slot(self.write_idx, t);
@@ -45,10 +57,21 @@ impl<T: Store> RbLocal<T> {
 
 impl<T: Store> Drop for RbLocal<T> {
     fn drop(&mut self) {
-        while self.read_idx != self.write_idx {
-            unsafe { self.store.drop_slot(self.read_idx) };
-            self.advance_read_index();
+        let mut idx = self.read_index();
+        let write_idx = self.write_index();
+        let bound = self.bound();
+        while idx != write_idx {
+            unsafe { self.drop_slot(idx) };
+            idx = (idx + 1) % bound;
         }
+    }
+}
+
+impl<T: Store> core::ops::Deref for RbLocal<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.store
     }
 }
 

@@ -1,29 +1,24 @@
 use crate::store::Store;
 use crate::BufError;
-use crate::lsync::atomic::{AtomicUsize, Ordering};
+use crate::lsync::atomic::Ordering;
+use crate::sbcore::SharedRbCore;
 
 pub struct RbSpsc<T: Store> {
-    store: T,
-    write_idx: AtomicUsize,
-    read_idx: AtomicUsize,
+    core: SharedRbCore<T>
 }
 
 impl<T: Store> RbSpsc<T> {
     #[cfg(loom)]
     pub fn new(s: T) -> Self {
         RbSpsc {
-            store: s,
-            write_idx: AtomicUsize::new(0),
-            read_idx: AtomicUsize::new(0),
+            core: SharedRbCore::<T>::new(s),
         }
     }
 
     #[cfg(not(loom))]
     pub const fn new(s: T) -> Self {
         RbSpsc {
-            store: s,
-            write_idx: AtomicUsize::new(0),
-            read_idx: AtomicUsize::new(0),
+            core: SharedRbCore::<T>::new(s),
         }
     }
 
@@ -32,42 +27,27 @@ impl<T: Store> RbSpsc<T> {
         (Producer { rb: self }, Consumer { rb: self })
     }
 
-    pub fn capacity(&self) -> usize {
-        // actual capacity is N - 1, keeping one sentinel slot
-        self.store.capacity() - 1
-    }
-
     fn advance_write_index(&self, count: usize) {
         // we use store's capacity to calculate index
-        let next = (self.write_index() + count) % self.store.capacity();
+        let next = (self.write_index() + count) % self.bound();
         self.write_idx.store(next, Ordering::Release);
     }
 
     fn advance_read_index(&self, count: usize) {
-        // we use store's capacity to calculate index
-        let next = (self.read_index() + count) % self.store.capacity();
+        let next = (self.read_index() + count) % self.bound();
         self.read_idx.store(next, Ordering::Release);
     }
+}
 
-    fn read_index(&self) -> usize {
-        self.read_idx.load(Ordering::Acquire)
-    }
 
-    fn write_index(&self) -> usize {
-        self.write_idx.load(Ordering::Acquire)
+impl<T: Store> core::ops::Deref for RbSpsc<T> {
+    type Target = SharedRbCore<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
     }
 }
 
-impl<T: Store> Drop for RbSpsc<T> {
-    fn drop(&mut self) {
-        let mut idx = self.read_index();
-        let write_idx = self.write_index();
-        while idx != write_idx {
-            unsafe { self.store.drop_slot(idx) };
-            idx = (idx + 1) % self.store.capacity();
-        }
-    }
-}
 
 pub struct Producer<'a, T: Store> {
     rb: &'a RbSpsc<T>,
@@ -75,12 +55,12 @@ pub struct Producer<'a, T: Store> {
 
 impl<'a, T: Store> Producer<'a, T> {
     pub fn put(&self, t: T::Item) -> Option<BufError> {
-        let write_idx = self.rb.write_index();
+        let write_idx = self.rb.write_index_relaxed();
         let read_idx = self.rb.read_index();
-        if (write_idx + 1) % self.rb.store.capacity() == read_idx {
+        if (write_idx + 1) % self.rb.bound() == read_idx {
             return Some(BufError::BufferFull);
         }
-        self.rb.store.write_slot(write_idx, t);
+        self.rb.write_slot(write_idx, t);
         self.rb.advance_write_index(1);
         None
     }
@@ -88,14 +68,14 @@ impl<'a, T: Store> Producer<'a, T> {
     /// writes max(iter.len(), free slots) to a buffer, returns number of written items
     /// update write index at once
     pub fn put_many(&self, iter: impl IntoIterator<Item = T::Item>) -> usize {
-        let write_idx = self.rb.write_index();
+        let write_idx = self.rb.write_index_relaxed();
         let read_idx = self.rb.read_index();
-        let cap = self.rb.store.capacity();
+        let cap = self.rb.bound();
         let free = (read_idx + cap - write_idx - 1) % cap;
 
         let mut count = 0;
         for val in iter.into_iter().take(free) {
-            self.rb.store.write_slot((write_idx + count) % cap, val);
+            self.rb.write_slot((write_idx + count) % cap, val);
             count += 1;
         }
         if count > 0 {
@@ -111,12 +91,12 @@ pub struct Consumer<'a, T: Store> {
 
 impl<'a, T: Store> Consumer<'a, T> {
     pub fn get(&self) -> Result<T::Item, BufError> {
-        let read_idx = self.rb.read_index();
+        let read_idx = self.rb.read_index_relaxed();
         let write_idx = self.rb.write_index();
         if read_idx == write_idx {
             return Err(BufError::BufferEmpty);
         }
-        let t = unsafe { self.rb.store.read_slot(read_idx) };
+        let t = unsafe { self.rb.read_slot(read_idx) };
         self.rb.advance_read_index(1);
         Ok(t)
     }
@@ -124,13 +104,13 @@ impl<'a, T: Store> Consumer<'a, T> {
     /// pass all the readable items from buffer to f
     /// update read index at once
     pub fn drain_with(&self, mut f: impl FnMut(T::Item)) -> usize {
-        let read_idx = self.rb.read_index();
+        let read_idx = self.rb.read_index_relaxed();
         let write_idx = self.rb.write_index();
-        let cap = self.rb.store.capacity();
-        let filled = (write_idx + cap - read_idx) % cap;
+        let bound = self.rb.bound();
+        let filled = (write_idx + bound - read_idx) % bound;
 
         for i in 0..filled {
-            let t = unsafe { self.rb.store.read_slot((read_idx + i) % cap) };
+            let t = unsafe { self.rb.read_slot((read_idx + i) % bound) };
             f(t);
         }
         if filled > 0 {

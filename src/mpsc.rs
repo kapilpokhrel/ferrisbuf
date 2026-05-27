@@ -1,11 +1,10 @@
 use crate::store::Store;
 use crate::BufError;
 use crate::lsync::atomic::{AtomicUsize, Ordering};
+use crate::sbcore::SharedRbCore;
 
 pub struct RbMpsc<T: Store> {
-    store: T,
-    write_idx: AtomicUsize,
-    read_idx: AtomicUsize,
+    core: SharedRbCore<T>,
     write_serial_no: AtomicUsize,
 }
 
@@ -13,9 +12,7 @@ impl<T: Store> RbMpsc<T> {
     #[cfg(loom)]
     pub fn new(s: T) -> Self {
         RbMpsc {
-            store: s,
-            write_idx: AtomicUsize::new(0),
-            read_idx: AtomicUsize::new(0),
+            core: SharedRbCore::<T>::new(s),
             write_serial_no: AtomicUsize::new(0),
         }
     }
@@ -23,9 +20,7 @@ impl<T: Store> RbMpsc<T> {
     #[cfg(not(loom))]
     pub const fn new(s: T) -> Self {
         RbMpsc {
-            store: s,
-            write_idx: AtomicUsize::new(0),
-            read_idx: AtomicUsize::new(0),
+            core: SharedRbCore::<T>::new(s),
             write_serial_no: AtomicUsize::new(0),
         }
     }
@@ -39,17 +34,6 @@ impl<T: Store> RbMpsc<T> {
         )
     }
 
-    pub fn capacity(&self) -> usize {
-        // actual capacity is N - 1, keeping one sentinel slot
-        self.store.capacity() - 1
-    }
-
-    fn advance_write_index(&self, count: usize) {
-        // we use store's capacity to calculate index
-        let next = (self.write_index() + count) % self.store.capacity();
-        self.write_idx.store(next, Ordering::Release);
-    }
-
     fn commit_write(&self, expected: usize, new: usize) {
         while self.write_idx.compare_exchange_weak(expected, new, Ordering::AcqRel, Ordering::Acquire).is_err() {
             // spin look hint
@@ -60,31 +44,16 @@ impl<T: Store> RbMpsc<T> {
 
     fn advance_read_index(&self, count: usize) {
         // we use store's capacity to calculate index
-        let next = (self.read_index_relaxed() + count) % self.store.capacity();
+        let next = (self.read_index_relaxed() + count) % self.bound();
         self.read_idx.store(next, Ordering::Release);
-    }
-
-    fn read_index(&self) -> usize {
-        self.read_idx.load(Ordering::Acquire)
-    }
-
-    fn read_index_relaxed(&self) -> usize {
-        self.read_idx.load(Ordering::Relaxed)
-    }
-
-    fn write_index(&self) -> usize {
-        self.write_idx.load(Ordering::Acquire)
     }
 }
 
-impl<T: Store> Drop for RbMpsc<T> {
-    fn drop(&mut self) {
-        let mut idx = self.read_index();
-        let write_idx = self.write_index();
-        while idx != write_idx {
-            unsafe { self.store.drop_slot(idx) };
-            idx = (idx + 1) % self.store.capacity();
-        }
+impl<T: Store> core::ops::Deref for RbMpsc<T> {
+    type Target = SharedRbCore<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
     }
 }
 
@@ -96,14 +65,14 @@ pub struct Producer<'a, T: Store> {
 
 impl<'a, T: Store> Producer<'a, T> {
     pub fn put(&self, t: T::Item) -> Option<BufError> {
-        let cap = self.rb.store.capacity();
+        let bound = self.rb.bound();
 
         let mut claiming;
         loop {
             let red_idx = self.rb.read_index();
             claiming = self.serial_no.load(Ordering::Relaxed);
 
-            if (claiming + 1) % cap == red_idx {
+            if (claiming + 1) % bound == red_idx {
                 return Some(BufError::BufferFull);
             }
 
@@ -115,12 +84,12 @@ impl<'a, T: Store> Producer<'a, T> {
             loom::hint::spin_loop();
         }
 
-        let slot_idx = claiming % cap;
-        self.rb.store.write_slot(slot_idx, t);  // first write data
+        let slot_idx = claiming % bound;
+        self.rb.write_slot(slot_idx, t);  // first write data
 
         // and then commit in order i.e. we only commit once we see our slot_idx on write_index
         // this now waits for until other producer who acquired the previous slots write and update index
-        self.rb.commit_write(slot_idx, (slot_idx + 1) % cap);
+        self.rb.commit_write(slot_idx, (slot_idx + 1) % bound);
         None
     }
 }
@@ -136,7 +105,7 @@ impl<'a, T: Store> Consumer<'a, T> {
         if read_idx == write_idx {
             return Err(BufError::BufferEmpty);
         }
-        let t = unsafe { self.rb.store.read_slot(read_idx) };
+        let t = unsafe { self.rb.read_slot(read_idx) };
         self.rb.advance_read_index(1);
         Ok(t)
     }
@@ -146,11 +115,11 @@ impl<'a, T: Store> Consumer<'a, T> {
     pub fn drain_with(&self, mut f: impl FnMut(T::Item)) -> usize {
         let read_idx = self.rb.read_index();
         let write_idx = self.rb.write_index();
-        let cap = self.rb.store.capacity();
-        let filled = (write_idx + cap - read_idx) % cap;
+        let bound = self.rb.bound();
+        let filled = (write_idx + bound - read_idx) % bound;
 
         for i in 0..filled {
-            let t = unsafe { self.rb.store.read_slot((read_idx + i) % cap) };
+            let t = unsafe { self.rb.read_slot((read_idx + i) % bound) };
             f(t);
         }
         if filled > 0 {
