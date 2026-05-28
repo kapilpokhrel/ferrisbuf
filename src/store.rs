@@ -73,11 +73,11 @@ pub trait Store {
     }
 }
 
-pub struct StaticArrStore<T, const N: usize> {
+pub struct ArrStore<T, const N: usize> {
     slots: [Slot<T>; N],
 }
 
-impl<T, const N: usize> Store for StaticArrStore<T, N> {
+impl<T, const N: usize> Store for ArrStore<T, N> {
     type Item = T;
 
     fn capacity(&self) -> usize {
@@ -107,7 +107,7 @@ impl<T, const N: usize> Store for StaticArrStore<T, N> {
 
 #[allow(clippy::new_without_default)]
 #[cfg(not(loom))]
-impl<T, const N: usize> StaticArrStore<T, N> {
+impl<T, const N: usize> ArrStore<T, N> {
     pub const fn new() -> Self {
         Self { slots: [const { Slot::uninit() }; N] }
     }
@@ -115,7 +115,7 @@ impl<T, const N: usize> StaticArrStore<T, N> {
 
 #[allow(clippy::new_without_default)]
 #[cfg(loom)]
-impl<T, const N: usize> StaticArrStore<T, N> {
+impl<T, const N: usize> ArrStore<T, N> {
     pub fn new() -> Self {
         Self { slots: core::array::from_fn(|_| Slot::uninit()) }
     }

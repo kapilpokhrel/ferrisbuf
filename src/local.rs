@@ -80,14 +80,14 @@ mod tests {
     #[cfg(not(loom))]
     use super::*;
     #[cfg(not(loom))]
-    use crate::store::StaticArrStore;
+    use crate::store::ArrStore;
     #[cfg(not(loom))]
     use crate::store::VecStore;
 
     #[test]
     #[cfg(not(loom))]
     fn static_get_put() {
-        let mut buf = RbLocal::new(StaticArrStore::<i32, 3>::new()); // actual size + 1
+        let mut buf = RbLocal::new(ArrStore::<i32, 3>::new()); // actual size + 1
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));
 
         assert_eq!(buf.put(5), None);

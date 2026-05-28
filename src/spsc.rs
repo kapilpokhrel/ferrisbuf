@@ -71,12 +71,12 @@ impl<T: Store> core::ops::Deref for RbSpsc<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::StaticArrStore;
+    use crate::store::ArrStore;
 
     #[test]
     #[cfg(not(loom))]
     fn spsc_arr_store() {
-        let buf = RbSpsc::new(StaticArrStore::<i32, 3>::new()); // actual size + 1
+        let buf = RbSpsc::new(ArrStore::<i32, 3>::new()); // actual size + 1
 
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));
         assert_eq!(buf.put(5), None);
@@ -92,7 +92,7 @@ mod tests {
     #[test]
     #[cfg(not(loom))]
     fn spsc_putmany_and_drain() {
-        let buf = RbSpsc::new(StaticArrStore::<i32, 4>::new()); // actual size + 1
+        let buf = RbSpsc::new(ArrStore::<i32, 4>::new()); // actual size + 1
 
         assert_eq!(buf.put_many(0..10), 3);
 
@@ -110,7 +110,7 @@ mod tests {
         use loom::thread;
 
         loom::model(|| {
-            let buf = Arc::new(RbSpsc::new(StaticArrStore::<i32, 3>::new())); // actual size + 1
+            let buf = Arc::new(RbSpsc::new(ArrStore::<i32, 3>::new())); // actual size + 1
 
             let producer_buf = buf.clone();
             let prod_hndl = thread::spawn(move || {
@@ -148,7 +148,7 @@ mod tests {
         use loom::thread;
 
         loom::model(|| {
-            let buf = Arc::new(RbSpsc::new(StaticArrStore::<i32, 3>::new())); // actual size + 1
+            let buf = Arc::new(RbSpsc::new(ArrStore::<i32, 3>::new())); // actual size + 1
 
             // Fill both slots: write_idx=2, slots[0]=1, slots[1]=2
             {
@@ -184,8 +184,8 @@ mod tests {
     }
 
     #[cfg(not(loom))]
-    static STATIC_RB: RbSpsc<StaticArrStore<i32, 3>> =
-        RbSpsc::new(StaticArrStore::<i32, 3>::new()); // actual size + 1
+    static STATIC_RB: RbSpsc<ArrStore<i32, 3>> =
+        RbSpsc::new(ArrStore::<i32, 3>::new()); // actual size + 1
 
     #[test]
     #[cfg(not(loom))]
