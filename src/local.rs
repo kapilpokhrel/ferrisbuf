@@ -76,16 +76,13 @@ impl<T: Store> core::ops::Deref for RbLocal<T> {
 }
 
 #[cfg(test)]
+#[cfg(not(loom))]
 mod tests {
-    #[cfg(not(loom))]
     use super::*;
-    #[cfg(not(loom))]
     use crate::store::ArrStore;
-    #[cfg(not(loom))]
     use crate::store::VecStore;
 
     #[test]
-    #[cfg(not(loom))]
     fn static_get_put() {
         let mut buf = RbLocal::new(ArrStore::<i32, 3>::new()); // actual size + 1
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));
@@ -101,7 +98,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(loom))]
     fn vec_get_put() {
         let mut buf = RbLocal::new(VecStore::<i32>::new(3)); // actual size + 1
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));

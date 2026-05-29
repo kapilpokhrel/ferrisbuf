@@ -1,3 +1,4 @@
+use crate::rb::RingBuffer;
 use crate::store::Store;
 use crate::BufError;
 use crate::lsync::atomic::{AtomicUsize, Ordering};
@@ -75,11 +76,26 @@ impl<T: Store> core::ops::Deref for RbMpsc<T> {
     }
 }
 
+impl<T: Store> RingBuffer<T> for RbMpsc<T> {
+    fn capacity(&self) -> usize {
+        self.core.capacity()
+    }
+
+    fn get(&self) -> Result<T::Item, BufError> {
+        self.core.get()
+    }
+    fn put(&self, item: T::Item) -> Option<BufError> {
+        self.put(item)
+    }
+}
+
 #[cfg(test)]
 #[cfg(loom)]
-mod tests {
+mod loom_tests {
     use super::*;
     use crate::store::ArrStore;
+    use crate::blocking::BlockingRb;
+    use crate::notify::SpinNotify;
 
     #[test]
     fn mpsc_loom_threaded() {
@@ -91,7 +107,10 @@ mod tests {
         builder.preemption_bound = Some(10);
 
         builder.check(|| {
-            let buf = Arc::new(RbMpsc::new(ArrStore::<i32, 5>::new())); // actual size + 1
+            let buf = Arc::new(
+                BlockingRb::
+                    new(RbMpsc::new(ArrStore::<i32, 5>::new()), SpinNotify::new(), SpinNotify::new()) // actual size + 1
+            );
 
             let prod_buf = buf.clone() ;
             let p1_hndl = thread::spawn(move || {
@@ -110,12 +129,8 @@ mod tests {
             let mut n = 0;
             let mut sum = 0;
             while n < 4 {
-                if let Ok(item) = buf.get() {
-                    n += 1;
-                    sum += item;
-                } else {
-                    thread::yield_now();
-                }
+                sum += buf.get_blocking();
+                n += 1;
             }
             assert_eq!(sum, 10);
 
@@ -135,42 +150,33 @@ mod tests {
         builder.preemption_bound = Some(50);
 
         builder.check(|| {
-            let buf = Arc::new(RbMpsc::new(ArrStore::<i32, 3>::new())); // actual size + 1
+            let buf = Arc::new(
+                BlockingRb::
+                    new(RbMpsc::new(ArrStore::<i32, 5>::new()), SpinNotify::new(), SpinNotify::new()) // actual size + 1
+            );
 
             buf.put(1);
             buf.put(2);
 
             let prod_buf = buf.clone() ;
             let p1_hndl = thread::spawn(move || {
-                while let Some(BufError::BufferFull) = prod_buf.put(3) {
-                    thread::yield_now();
-                }
-                while let Some(BufError::BufferFull) = prod_buf.put(4) {
-                    thread::yield_now();
-                }
+                prod_buf.put_blocking(3);
+                prod_buf.put_blocking(4);
             });
 
 
             let prod2_buf = buf.clone() ;
             let p2_hndl = thread::spawn(move || {
-                while let Some(BufError::BufferFull) = prod2_buf.put(5) {
-                    thread::yield_now();
-                }
-                while let Some(BufError::BufferFull) = prod2_buf.put(6) {
-                    thread::yield_now();
-                }
+                prod2_buf.put_blocking(5);
+                prod2_buf.put_blocking(6);
             });
 
 
             let mut n = 0;
             let mut sum = 0;
             while n < 6 {
-                if let Ok(item) = buf.get() {
-                    n += 1;
-                    sum += item;
-                } else {
-                    thread::yield_now();
-                }
+                sum += buf.get_blocking();
+                n += 1;
             }
             assert_eq!(sum, 21);
 

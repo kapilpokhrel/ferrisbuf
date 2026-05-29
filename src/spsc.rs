@@ -1,3 +1,5 @@
+
+use crate::rb::RingBuffer;
 use crate::store::Store;
 use crate::BufError;
 use crate::lsync::atomic::Ordering;
@@ -68,13 +70,30 @@ impl<T: Store> core::ops::Deref for RbSpsc<T> {
     }
 }
 
+impl<T: Store> RingBuffer<T> for RbSpsc<T> {
+    fn capacity(&self) -> usize {
+        self.core.capacity()
+    }
+
+    fn get(&self) -> Result<T::Item, BufError> {
+        self.core.get()
+    }
+    fn put(&self, item: T::Item) -> Option<BufError> {
+        self.put(item)
+    }
+}
+
+
 #[cfg(test)]
+#[cfg(not(loom))]
 mod tests {
     use super::*;
     use crate::store::ArrStore;
+    use crate::blocking::BlockingRb;
+    use crate::notify::SpinNotify;
+    use std::thread;
 
     #[test]
-    #[cfg(not(loom))]
     fn spsc_arr_store() {
         let buf = RbSpsc::new(ArrStore::<i32, 3>::new()); // actual size + 1
 
@@ -90,7 +109,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(loom))]
     fn spsc_putmany_and_drain() {
         let buf = RbSpsc::new(ArrStore::<i32, 4>::new()); // actual size + 1
 
@@ -103,87 +121,6 @@ mod tests {
         assert_eq!(sum, 3);
     }
 
-    #[test]
-    #[cfg(loom)]
-    fn spsc_loom_threaded() {
-        use loom::sync::Arc;
-        use loom::thread;
-
-        loom::model(|| {
-            let buf = Arc::new(RbSpsc::new(ArrStore::<i32, 3>::new())); // actual size + 1
-
-            let producer_buf = buf.clone();
-            let prod_hndl = thread::spawn(move || {
-
-                // Previously mentioned; todo! we need to store some kind os splitted/not splitted check, to not allow splitting again
-                // Buf it might cause a problem here
-                assert_eq!(producer_buf.put(1), None);
-                assert_eq!(producer_buf.put(2), None);
-            });
-
-            let consumer_buf = buf.clone();
-            let cons_hndl = thread::spawn(move || {
-                let mut n = 0;
-                let mut sum = 0;
-                while n < 2 {
-                    if let Ok(item) = consumer_buf.get() {
-                        n += 1;
-                        sum += item;
-                    } else {
-                        thread::yield_now();
-                    }
-                }
-                assert_eq!(sum, 3);
-            });
-
-            prod_hndl.join().unwrap();
-            cons_hndl.join().unwrap();
-        });
-    }
-
-    #[test]
-    #[cfg(loom)]
-    fn spsc_loom_threaded_freed() {
-        use loom::sync::Arc;
-        use loom::thread;
-
-        loom::model(|| {
-            let buf = Arc::new(RbSpsc::new(ArrStore::<i32, 3>::new())); // actual size + 1
-
-            // Fill both slots: write_idx=2, slots[0]=1, slots[1]=2
-            {
-                assert_eq!(buf.put(1), None);
-                assert_eq!(buf.put(2), None);
-            }
-
-            let producer_buf = buf.clone();
-            let prod_hndl = thread::spawn(move || {
-                while let Some(BufError::BufferFull) = producer_buf.put(3) {
-                    thread::yield_now();
-                }
-                while let Some(BufError::BufferFull) = producer_buf.put(4) {
-                    thread::yield_now();
-                }
-            });
-
-            let consumer_buf = buf.clone();
-            let cons_hndl = thread::spawn(move || {
-                let mut n = 0;
-                while n < 4 {
-                    if consumer_buf.get().is_ok() {
-                        n += 1;
-                    } else {
-                        thread::yield_now();
-                    }
-                }
-            });
-
-            prod_hndl.join().unwrap();
-            cons_hndl.join().unwrap();
-        });
-    }
-
-    #[cfg(not(loom))]
     static STATIC_RB: RbSpsc<ArrStore<i32, 3>> =
         RbSpsc::new(ArrStore::<i32, 3>::new()); // actual size + 1
 
@@ -198,5 +135,101 @@ mod tests {
         assert_eq!(STATIC_RB.get(), Ok(5));
         assert_eq!(STATIC_RB.get(), Ok(10));
         assert_eq!(STATIC_RB.get(), Err(BufError::BufferEmpty));
+    }
+
+    static STATIC_BLOCKING_RB: BlockingRb::<ArrStore<i32,3>, RbSpsc<ArrStore<i32, 3>>, SpinNotify> =
+        BlockingRb::
+            new(RbSpsc::new(ArrStore::<i32, 3>::new()), SpinNotify::new(), SpinNotify::new()); // actual size + 1
+
+    #[test]
+    #[cfg(not(loom))]
+    fn spsc_static_blocking_rb() {
+        thread::scope(|s| {
+            s.spawn(|| {
+                assert_eq!(STATIC_BLOCKING_RB.get_blocking(), 5);
+                assert_eq!(STATIC_BLOCKING_RB.get_blocking(), 10);
+            });
+
+            s.spawn(|| {
+                assert_eq!(STATIC_BLOCKING_RB.put(5), None);
+                assert_eq!(STATIC_BLOCKING_RB.put(10), None);
+            });
+        });
+    }
+}
+
+#[cfg(loom)]
+#[cfg(test)]
+mod loom_tests {
+    use super::*;
+    use crate::store::ArrStore;
+    use crate::blocking::BlockingRb;
+    use crate::notify::SpinNotify;
+
+    #[test]
+    fn spsc_loom_threaded() {
+        use loom::sync::Arc;
+        use loom::thread;
+
+        loom::model(|| {
+            let buf = Arc::new(
+                BlockingRb::
+                    new(RbSpsc::new(ArrStore::<i32, 3>::new()), SpinNotify::new(), SpinNotify::new()) // actual size + 1
+            );
+
+            let producer_buf = buf.clone();
+            let prod_hndl = thread::spawn(move || {
+
+                // Previously mentioned; todo! we need to store some kind os splitted/not splitted check, to not allow splitting again
+                // Buf it might cause a problem here
+                assert_eq!(producer_buf.put(1), None);
+                assert_eq!(producer_buf.put(2), None);
+            });
+
+            let consumer_buf = buf.clone();
+            let cons_hndl = thread::spawn(move || {
+                assert_eq!(consumer_buf.get_blocking(), 1);
+                assert_eq!(consumer_buf.get_blocking(), 2);
+            });
+
+            prod_hndl.join().unwrap();
+            cons_hndl.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn spsc_loom_threaded_freed() {
+        use loom::sync::Arc;
+        use loom::thread;
+
+        loom::model(|| {
+            let buf = Arc::new(
+                BlockingRb::
+                    new(RbSpsc::new(ArrStore::<i32, 3>::new()), SpinNotify::new(), SpinNotify::new()) // actual size + 1
+            );
+
+            // Fill both slots: write_idx=2, slots[0]=1, slots[1]=2
+            {
+                assert_eq!(buf.put(1), None);
+                assert_eq!(buf.put(2), None);
+            }
+
+            let producer_buf = buf.clone();
+            let prod_hndl = thread::spawn(move || {
+                producer_buf.put_blocking(3);
+                producer_buf.put_blocking(4);
+            });
+
+            let consumer_buf = buf.clone();
+            let cons_hndl = thread::spawn(move || {
+                assert_eq!(consumer_buf.get_blocking(), 1);
+                assert_eq!(consumer_buf.get_blocking(), 2);
+                assert_eq!(consumer_buf.get_blocking(), 3);
+                assert_eq!(consumer_buf.get_blocking(), 4);
+            });
+
+            prod_hndl.join().unwrap();
+            cons_hndl.join().unwrap();
+        });
     }
 }
