@@ -14,11 +14,13 @@ pub struct SpinNotify;
 impl Notify for SpinNotify {
     /// only hints cpu;
     /// not ideal because it will cause a spin loop
+    #[inline]
     fn wait(&self) {
         hint::spin_loop();
     }
 
     /// there is no blocking wait so no need to do anything to break that
+    #[inline]
     fn notify(&self) {}
 }
 

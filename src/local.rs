@@ -1,58 +1,44 @@
+use crate::rb::RingBuffer;
 use crate::store::Store;
 use crate::BufError;
+use crate::lsync::Cell;
 
 pub struct RbLocal<T: Store> {
     store: T,
-    write_idx: usize,
-    read_idx: usize,
+    write_idx: Cell<usize>,
+    read_idx: Cell<usize>,
 }
 
 impl<T: Store> RbLocal<T> {
     pub fn new(s: T) -> Self {
-        RbLocal { store: s, write_idx: 0, read_idx: 0 }
+        RbLocal { store: s, write_idx: Cell::new(0), read_idx: Cell::new(0) }
     }
 
+    #[inline]
     fn read_index(&self) -> usize {
-        self.read_idx
+        self.read_idx.get()
     }
 
+    #[inline]
     fn write_index(&self) -> usize {
-        self.write_idx
+        self.write_idx.get()
     }
 
-    pub fn capacity(&self) -> usize {
-        self.store.capacity() - 1
-    }
-
+    #[inline]
     pub fn bound(&self) -> usize {
         self.store.capacity()
     }
 
-    fn advance_write_index(&mut self) {
-        self.write_idx = (self.write_idx + 1) % self.bound();
+    #[inline]
+    fn advance_write_index(&self) {
+        self.write_idx.set((self.write_index() + 1) % self.bound());
     }
 
-    fn advance_read_index(&mut self) {
-        self.read_idx = (self.read_idx + 1) % self.bound();
+    #[inline]
+    fn advance_read_index(&self) {
+        self.read_idx.set((self.read_index() + 1) % self.bound());
     }
 
-    pub fn put(&mut self, t: T::Item) -> Option<BufError> {
-        if (self.write_idx + 1) % self.bound() == self.read_idx {
-            return Some(BufError::BufferFull);
-        }
-        self.store.write_slot(self.write_idx, t);
-        self.advance_write_index();
-        None
-    }
-
-    pub fn get(&mut self) -> Result<T::Item, BufError> {
-        if self.read_idx == self.write_idx {
-            return Err(BufError::BufferEmpty);
-        }
-        let t = unsafe { self.store.read_slot(self.read_idx) };
-        self.advance_read_index();
-        Ok(t)
-    }
 }
 
 impl<T: Store> Drop for RbLocal<T> {
@@ -66,6 +52,31 @@ impl<T: Store> Drop for RbLocal<T> {
         }
     }
 }
+
+impl<T: Store> RingBuffer<T> for RbLocal<T> {
+    fn capacity(&self) -> usize {
+        self.store.capacity() - 1
+    }
+
+    fn put(&self, t: T::Item) -> Option<BufError> {
+        if (self.write_index() + 1) % self.bound() == self.read_index() {
+            return Some(BufError::BufferFull);
+        }
+        self.store.write_slot(self.write_index(), t);
+        self.advance_write_index();
+        None
+    }
+
+    fn get(&self) -> Result<T::Item, BufError> {
+        if self.read_index() == self.write_index() {
+            return Err(BufError::BufferEmpty);
+        }
+        let t = unsafe { self.store.read_slot(self.read_index()) };
+        self.advance_read_index();
+        Ok(t)
+    }
+}
+
 
 impl<T: Store> core::ops::Deref for RbLocal<T> {
     type Target = T;
@@ -84,7 +95,7 @@ mod tests {
 
     #[test]
     fn static_get_put() {
-        let mut buf = RbLocal::new(ArrStore::<i32, 3>::new()); // actual size + 1
+        let buf = RbLocal::new(ArrStore::<i32, 3>::new()); // actual size + 1
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));
 
         assert_eq!(buf.put(5), None);
@@ -99,7 +110,7 @@ mod tests {
 
     #[test]
     fn vec_get_put() {
-        let mut buf = RbLocal::new(VecStore::<i32>::new(3)); // actual size + 1
+        let buf = RbLocal::new(VecStore::<i32>::new(3)); // actual size + 1
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));
 
         assert_eq!(buf.put(5), None);

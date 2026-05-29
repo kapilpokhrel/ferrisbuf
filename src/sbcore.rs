@@ -27,27 +27,33 @@ impl<T: Store> SharedRbCore<T> {
         }
     }
 
+    #[inline]
     pub fn capacity(&self) -> usize {
         // actual capacity is N - 1, keeping one sentinel slot
         self.store.capacity() - 1
     }
 
+    #[inline]
     pub fn bound(&self) -> usize {
         self.store.capacity()
     }
 
+    #[inline]
     pub fn read_index(&self) -> usize {
         self.read_idx.load(Ordering::Acquire)
     }
 
+    #[inline]
     pub fn read_index_relaxed(&self) -> usize {
         self.read_idx.load(Ordering::Relaxed)
     }
 
+    #[inline]
     pub fn write_index(&self) -> usize {
         self.write_idx.load(Ordering::Acquire)
     }
 
+    #[inline]
     pub fn write_index_relaxed(&self) -> usize {
         self.write_idx.load(Ordering::Relaxed)
     }
@@ -92,6 +98,7 @@ impl<T: Store> SharedRbCoreSc<T> {
         }
     }
 
+    #[inline]
     fn advance_read_index(&self, count: usize) {
         let next = (self.read_index() + count) % self.bound();
         self.read_idx.store(next, Ordering::Release);

@@ -24,6 +24,7 @@ impl<T: Store> RbSpsc<T> {
         }
     }
 
+    #[inline]
     fn advance_write_index(&self, count: usize) {
         // we use store's capacity to calculate index
         let next = (self.write_index() + count) % self.bound();
@@ -71,6 +72,7 @@ impl<T: Store> core::ops::Deref for RbSpsc<T> {
 }
 
 impl<T: Store> RingBuffer<T> for RbSpsc<T> {
+    #[inline]
     fn capacity(&self) -> usize {
         self.core.capacity()
     }

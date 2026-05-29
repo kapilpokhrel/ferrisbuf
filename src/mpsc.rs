@@ -27,6 +27,7 @@ impl<T: Store> RbMpsc<T> {
         }
     }
 
+    #[inline]
     fn commit_write(&self, expected: usize, new: usize) {
         while self.write_idx.compare_exchange_weak(expected, new, Ordering::AcqRel, Ordering::Acquire).is_err() {
             // spin look hint
@@ -77,6 +78,7 @@ impl<T: Store> core::ops::Deref for RbMpsc<T> {
 }
 
 impl<T: Store> RingBuffer<T> for RbMpsc<T> {
+    #[inline]
     fn capacity(&self) -> usize {
         self.core.capacity()
     }
