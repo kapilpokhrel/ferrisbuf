@@ -1,11 +1,12 @@
 use crate::store::Store;
 use crate::lsync::atomic::{AtomicUsize, Ordering};
 use crate::BufError;
+use crate::cache_padded::CachePadded;
 
 pub struct SharedRbCore<T: Store> {
     store: T,
-    pub write_idx: AtomicUsize,
-    pub read_idx: AtomicUsize,
+    pub write_idx: CachePadded<AtomicUsize>,
+    pub read_idx: CachePadded<AtomicUsize>,
 }
 
 impl<T: Store> SharedRbCore<T> {
@@ -13,8 +14,8 @@ impl<T: Store> SharedRbCore<T> {
     pub fn new(s: T) -> Self {
         SharedRbCore {
             store: s,
-            write_idx: AtomicUsize::new(0),
-            read_idx: AtomicUsize::new(0),
+            write_idx: CachePadded::new(AtomicUsize::new(0)),
+            read_idx: CachePadded::new(AtomicUsize::new(0)),
         }
     }
 
@@ -22,8 +23,8 @@ impl<T: Store> SharedRbCore<T> {
     pub const fn new(s: T) -> Self {
         SharedRbCore {
             store: s,
-            write_idx: AtomicUsize::new(0),
-            read_idx: AtomicUsize::new(0),
+            write_idx: CachePadded::new(AtomicUsize::new(0)),
+            read_idx: CachePadded::new(AtomicUsize::new(0)),
         }
     }
 

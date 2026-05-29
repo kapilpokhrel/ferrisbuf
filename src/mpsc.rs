@@ -4,10 +4,11 @@ use crate::BufError;
 use crate::lsync::atomic::{AtomicUsize, Ordering};
 use crate::lsync::hint;
 use crate::sbcore::SharedRbCoreSc;
+use crate::cache_padded::CachePadded;
 
 pub struct RbMpsc<T: Store> {
     core: SharedRbCoreSc<T>,
-    claiming_idx: AtomicUsize,
+    claiming_idx: CachePadded<AtomicUsize>,
 }
 
 impl<T: Store> RbMpsc<T> {
@@ -15,7 +16,7 @@ impl<T: Store> RbMpsc<T> {
     pub fn new(s: T) -> Self {
         RbMpsc {
             core: SharedRbCoreSc::<T>::new(s),
-            claiming_idx: AtomicUsize::new(0),
+            claiming_idx: CachePadded::new(AtomicUsize::new(0)),
         }
     }
 
@@ -23,7 +24,7 @@ impl<T: Store> RbMpsc<T> {
     pub const fn new(s: T) -> Self {
         RbMpsc {
             core: SharedRbCoreSc::<T>::new(s),
-            claiming_idx: AtomicUsize::new(0),
+            claiming_idx: CachePadded::new(AtomicUsize::new(0)),
         }
     }
 

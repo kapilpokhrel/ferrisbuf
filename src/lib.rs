@@ -8,6 +8,7 @@ pub mod blocking;
 mod sbcore;
 mod lsync;
 mod rb;
+mod cache_padded;
 
 use core::fmt::Debug;
 
