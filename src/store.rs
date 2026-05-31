@@ -68,7 +68,7 @@ pub trait Store {
     /// range must be a within the store's capacity.
     #[cfg(not(loom))]
     #[allow(clippy::mut_from_ref)]
-    unsafe fn slice_range(&self, r: Range<usize>) -> &mut [MaybeUninit<Self::Item>] {
+    unsafe fn slice_range(&self, r: &Range<usize>) -> &mut [MaybeUninit<Self::Item>] {
         unsafe { slice::from_raw_parts_mut(self.as_uninit_ptr().add(r.start), r.len()) }
     }
 }
