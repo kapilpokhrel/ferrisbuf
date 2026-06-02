@@ -7,8 +7,8 @@ use crate::cache_padded::CachePadded;
 
 pub struct SharedRbCore<T: Store> {
     store: T,
-    pub write_idx: CachePadded<AtomicUsize>,
-    pub read_idx: CachePadded<AtomicUsize>,
+    pub(crate) write_idx: CachePadded<AtomicUsize>,
+    pub(crate) read_idx: CachePadded<AtomicUsize>,
 }
 
 impl<T: Store> SharedRbCore<T> {
@@ -22,7 +22,7 @@ impl<T: Store> SharedRbCore<T> {
     }
 
     #[cfg(not(loom))]
-    pub const fn new(s: T) -> Self {
+    pub(crate) const fn new(s: T) -> Self {
         SharedRbCore {
             store: s,
             write_idx: CachePadded::new(AtomicUsize::new(0)),
@@ -31,33 +31,33 @@ impl<T: Store> SharedRbCore<T> {
     }
 
     #[inline]
-    pub fn capacity(&self) -> usize {
+    pub(crate) fn capacity(&self) -> usize {
         // actual capacity is N - 1, keeping one sentinel slot
         self.store.capacity() - 1
     }
 
     #[inline]
-    pub fn bound(&self) -> usize {
+    pub(crate) fn bound(&self) -> usize {
         self.store.capacity()
     }
 
     #[inline]
-    pub fn read_index(&self) -> usize {
+    pub(crate) fn read_index(&self) -> usize {
         self.read_idx.load(Ordering::Acquire)
     }
 
     #[inline]
-    pub fn read_index_relaxed(&self) -> usize {
+    pub(crate) fn read_index_relaxed(&self) -> usize {
         self.read_idx.load(Ordering::Relaxed)
     }
 
     #[inline]
-    pub fn write_index(&self) -> usize {
+    pub(crate) fn write_index(&self) -> usize {
         self.write_idx.load(Ordering::Acquire)
     }
 
     #[inline]
-    pub fn write_index_relaxed(&self) -> usize {
+    pub(crate) fn write_index_relaxed(&self) -> usize {
         self.write_idx.load(Ordering::Relaxed)
     }
 }

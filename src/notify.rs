@@ -6,6 +6,8 @@ pub trait Notify: Sync {
     /// see implementation of BlockingRb for example
     ///
     fn wait(&self);
+
+    /// notify will stop the blocking wait of this notify
     fn notify(&self);
 }
 

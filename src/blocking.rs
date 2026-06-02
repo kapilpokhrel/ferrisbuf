@@ -44,7 +44,7 @@ impl<T: Store, R: RingBuffer<T>, N: Notify> BlockingRb<T,R,N> {
     pub fn put_blocking(&self, t: T::Item)
     where T::Item: Clone {
         loop {
-            if self.put(t.clone()).is_none() {
+            if self.put(t.clone()).is_ok() {
                 self.not_empty.notify();
                 return;
             }

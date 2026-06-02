@@ -5,7 +5,7 @@ pub mod spsc;
 pub mod mpsc;
 pub mod notify;
 pub mod blocking;
-mod sbcore;
+pub mod sbcore;
 mod lsync;
 mod rb;
 mod cache_padded;

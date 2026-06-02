@@ -25,6 +25,8 @@ impl<T> Slot<T> {
         Slot { inner: loom::cell::UnsafeCell::new(MaybeUninit::uninit()) }
     }
 
+    /// # Safety
+    /// slot must be initialzed
     pub(crate) fn write(&self, val: T) {
         #[cfg(not(loom))]
         unsafe { (*self.inner.get()).write(val) };
@@ -32,6 +34,8 @@ impl<T> Slot<T> {
         self.inner.with_mut(|p| unsafe { (*p).write(val) });
     }
 
+    /// # Safety
+    /// slot must be initialzed
     pub(crate) unsafe fn read(&self) -> T {
         #[cfg(not(loom))]
         unsafe { (*self.inner.get()).assume_init_read() }
@@ -39,6 +43,8 @@ impl<T> Slot<T> {
         self.inner.with_mut(|p| unsafe { (*p).assume_init_read() })
     }
 
+    /// # Safety
+    /// slot must be initialzed
     pub(crate) unsafe fn drop_in_place(&self) {
         #[cfg(not(loom))]
         unsafe { (*self.inner.get()).assume_init_drop() };
@@ -50,6 +56,7 @@ impl<T> Slot<T> {
 pub trait Store {
     type Item: Sized;
 
+    /// usable capacity of the ring buffer
     fn capacity(&self) -> usize;
     fn write_slot(&self, index: usize, value: Self::Item);
     /// # Safety
@@ -73,6 +80,8 @@ pub trait Store {
     }
 }
 
+/// ArrStore is the fixed size (compile time size) array
+/// useful in no heap environment
 pub struct ArrStore<T, const N: usize> {
     slots: [Slot<T>; N],
 }
@@ -128,6 +137,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 #[cfg(feature = "alloc")]
+/// VecStore accepts runtime size
 pub struct VecStore<T> {
     slots: Vec<Slot<T>>,
 }

@@ -9,6 +9,8 @@ pub struct RbSpsc<T: Store> {
     core: SharedRbCoreSc<T>
 }
 
+/// To use the buffer in two differnet threads (producer and consumer)
+/// make a staic buffer or if alloc is available, wrap the buffer in Arc and clone the buffer for each thread
 impl<T: Store> RbSpsc<T> {
     #[cfg(loom)]
     pub fn new(s: T) -> Self {
@@ -31,15 +33,15 @@ impl<T: Store> RbSpsc<T> {
         self.write_idx.store(next, Ordering::Release);
     }
 
-    pub fn put(&self, t: T::Item) -> Option<BufError> {
+    pub fn put(&self, t: T::Item) -> Result<(), BufError> {
         let write_idx = self.write_index_relaxed();
         let read_idx = self.read_index();
         if (write_idx + 1) % self.bound() == read_idx {
-            return Some(BufError::BufferFull);
+            return Err(BufError::BufferFull);
         }
         self.write_slot(write_idx, t);
         self.advance_write_index(1);
-        None
+        Ok(())
     }
 
     /// writes max(iter.len(), free slots) to a buffer, returns number of written items
@@ -80,7 +82,7 @@ impl<T: Store> RingBuffer<T> for RbSpsc<T> {
     fn get(&self) -> Result<T::Item, BufError> {
         self.core.get()
     }
-    fn put(&self, item: T::Item) -> Option<BufError> {
+    fn put(&self, item: T::Item) -> Result<(), BufError> {
         self.put(item)
     }
 }
@@ -100,10 +102,10 @@ mod tests {
         let buf = RbSpsc::new(ArrStore::<i32, 3>::new()); // actual size + 1
 
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));
-        assert_eq!(buf.put(5), None);
-        assert_eq!(buf.put(10), None);
-        assert_eq!(buf.put(15), Some(BufError::BufferFull));
-        assert_eq!(buf.put(20), Some(BufError::BufferFull));
+        assert_eq!(buf.put(5), Ok(()));
+        assert_eq!(buf.put(10), Ok(()));
+        assert_eq!(buf.put(15), Err(BufError::BufferFull));
+        assert_eq!(buf.put(20), Err(BufError::BufferFull));
 
         assert_eq!(buf.get(), Ok(5));
         assert_eq!(buf.get(), Ok(10));
@@ -130,9 +132,9 @@ mod tests {
     #[cfg(not(loom))]
     fn spsc_static_rb() {
 
-        assert_eq!(STATIC_RB.put(5), None);
-        assert_eq!(STATIC_RB.put(10), None);
-        assert_eq!(STATIC_RB.put(15), Some(BufError::BufferFull));
+        assert_eq!(STATIC_RB.put(5), Ok(()));
+        assert_eq!(STATIC_RB.put(10), Ok(()));
+        assert_eq!(STATIC_RB.put(15), Err(BufError::BufferFull));
 
         assert_eq!(STATIC_RB.get(), Ok(5));
         assert_eq!(STATIC_RB.get(), Ok(10));
@@ -153,8 +155,8 @@ mod tests {
             });
 
             s.spawn(|| {
-                assert_eq!(STATIC_BLOCKING_RB.put(5), None);
-                assert_eq!(STATIC_BLOCKING_RB.put(10), None);
+                assert_eq!(STATIC_BLOCKING_RB.put(5), Ok(()));
+                assert_eq!(STATIC_BLOCKING_RB.put(10), Ok(()));
             });
         });
     }
@@ -184,8 +186,8 @@ mod loom_tests {
 
                 // Previously mentioned; todo! we need to store some kind os splitted/not splitted check, to not allow splitting again
                 // Buf it might cause a problem here
-                assert_eq!(producer_buf.put(1), None);
-                assert_eq!(producer_buf.put(2), None);
+                assert_eq!(producer_buf.put(1), Ok(()));
+                assert_eq!(producer_buf.put(2), Ok(()));
             });
 
             let consumer_buf = buf.clone();
@@ -212,8 +214,8 @@ mod loom_tests {
 
             // Fill both slots: write_idx=2, slots[0]=1, slots[1]=2
             {
-                assert_eq!(buf.put(1), None);
-                assert_eq!(buf.put(2), None);
+                assert_eq!(buf.put(1), Ok(()));
+                assert_eq!(buf.put(2), Ok(()));
             }
 
             let producer_buf = buf.clone();

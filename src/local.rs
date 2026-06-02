@@ -25,7 +25,7 @@ impl<T: Store> RbLocal<T> {
     }
 
     #[inline]
-    pub fn bound(&self) -> usize {
+    pub(crate) fn bound(&self) -> usize {
         self.store.capacity()
     }
 
@@ -58,13 +58,13 @@ impl<T: Store> RingBuffer<T> for RbLocal<T> {
         self.store.capacity() - 1
     }
 
-    fn put(&self, t: T::Item) -> Option<BufError> {
+    fn put(&self, t: T::Item) -> Result<(), BufError> {
         if (self.write_index() + 1) % self.bound() == self.read_index() {
-            return Some(BufError::BufferFull);
+            return Err(BufError::BufferFull);
         }
         self.store.write_slot(self.write_index(), t);
         self.advance_write_index();
-        None
+        Ok(())
     }
 
     fn get(&self) -> Result<T::Item, BufError> {
@@ -98,10 +98,10 @@ mod tests {
         let buf = RbLocal::new(ArrStore::<i32, 3>::new()); // actual size + 1
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));
 
-        assert_eq!(buf.put(5), None);
-        assert_eq!(buf.put(10), None);
-        assert_eq!(buf.put(15), Some(BufError::BufferFull));
-        assert_eq!(buf.put(20), Some(BufError::BufferFull));
+        assert_eq!(buf.put(5), Ok(()));
+        assert_eq!(buf.put(10), Ok(()));
+        assert_eq!(buf.put(15), Err(BufError::BufferFull));
+        assert_eq!(buf.put(20), Err(BufError::BufferFull));
 
         assert_eq!(buf.get(), Ok(5));
         assert_eq!(buf.get(), Ok(10));
@@ -113,10 +113,10 @@ mod tests {
         let buf = RbLocal::new(VecStore::<i32>::new(3)); // actual size + 1
         assert_eq!(buf.get(), Err(BufError::BufferEmpty));
 
-        assert_eq!(buf.put(5), None);
-        assert_eq!(buf.put(10), None);
-        assert_eq!(buf.put(15), Some(BufError::BufferFull));
-        assert_eq!(buf.put(20), Some(BufError::BufferFull));
+        assert_eq!(buf.put(5), Ok(()));
+        assert_eq!(buf.put(10), Ok(()));
+        assert_eq!(buf.put(15), Err(BufError::BufferFull));
+        assert_eq!(buf.put(20), Err(BufError::BufferFull));
 
         assert_eq!(buf.get(), Ok(5));
         assert_eq!(buf.get(), Ok(10));

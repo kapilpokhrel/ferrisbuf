@@ -11,6 +11,8 @@ pub struct RbMpsc<T: Store> {
     claiming_idx: CachePadded<AtomicUsize>,
 }
 
+/// To use the buffer in differnet threads (multiple producers and consumer)
+/// make a staic buffer or if alloc is available, wrap the buffer in Arc and clone the buffer for each thread
 impl<T: Store> RbMpsc<T> {
     #[cfg(loom)]
     pub fn new(s: T) -> Self {
@@ -36,7 +38,7 @@ impl<T: Store> RbMpsc<T> {
         }
     }
 
-    pub fn put(&self, t: T::Item) -> Option<BufError> {
+    pub fn put(&self, t: T::Item) -> Result<(), BufError> {
         let bound = self.bound();
 
         let mut claiming;
@@ -45,7 +47,7 @@ impl<T: Store> RbMpsc<T> {
             claiming = self.claiming_idx.load(Ordering::Relaxed);
 
             if (claiming + 1) % bound == red_idx {
-                return Some(BufError::BufferFull);
+                return Err(BufError::BufferFull);
             }
 
             // i guess relaxed works but i am kinda confused..??
@@ -66,7 +68,7 @@ impl<T: Store> RbMpsc<T> {
         // and then commit in order i.e. we only commit once we see our slot_idx on write_index
         // this now waits for until other producer who acquired the previous slots write and update index
         self.commit_write(slot_idx, (slot_idx + 1) % bound);
-        None
+        Ok(())
     }
 }
 
@@ -87,7 +89,7 @@ impl<T: Store> RingBuffer<T> for RbMpsc<T> {
     fn get(&self) -> Result<T::Item, BufError> {
         self.core.get()
     }
-    fn put(&self, item: T::Item) -> Option<BufError> {
+    fn put(&self, item: T::Item) -> Result<(), BufError> {
         self.put(item)
     }
 }
@@ -117,15 +119,15 @@ mod loom_tests {
 
             let prod_buf = buf.clone() ;
             let p1_hndl = thread::spawn(move || {
-                assert_eq!(prod_buf.put(1), None);
-                assert_eq!(prod_buf.put(2), None);
+                assert_eq!(prod_buf.put(1), Ok(()));
+                assert_eq!(prod_buf.put(2), Ok(()));
             });
 
 
             let prod2_buf = buf.clone() ;
             let p2_hndl = thread::spawn(move || {
-                assert_eq!(prod2_buf.put(3), None);
-                assert_eq!(prod2_buf.put(4), None);
+                assert_eq!(prod2_buf.put(3), Ok(()));
+                assert_eq!(prod2_buf.put(4), Ok(()));
             });
 
 
@@ -158,8 +160,8 @@ mod loom_tests {
                     new(RbMpsc::new(ArrStore::<i32, 5>::new()), SpinNotify::new(), SpinNotify::new()) // actual size + 1
             );
 
-            buf.put(1);
-            buf.put(2);
+            let _ = buf.put(1);
+            let _ = buf.put(2);
 
             let prod_buf = buf.clone() ;
             let p1_hndl = thread::spawn(move || {
