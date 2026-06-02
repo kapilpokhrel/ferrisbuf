@@ -117,6 +117,8 @@ impl<T, const N: usize> Store for ArrStore<T, N> {
 #[allow(clippy::new_without_default)]
 #[cfg(not(loom))]
 impl<T, const N: usize> ArrStore<T, N> {
+    /// N should be actual capacity + 1
+    /// 1 extra slot is used as sentinal slot for internal index calc
     pub const fn new() -> Self {
         Self { slots: [const { Slot::uninit() }; N] }
     }
@@ -125,13 +127,12 @@ impl<T, const N: usize> ArrStore<T, N> {
 #[allow(clippy::new_without_default)]
 #[cfg(loom)]
 impl<T, const N: usize> ArrStore<T, N> {
+    /// N should be actual capacity + 1
+    /// 1 extra slot is used as sentinal slot for internal index calc
     pub fn new() -> Self {
         Self { slots: core::array::from_fn(|_| Slot::uninit()) }
     }
 }
-
-#[cfg(feature = "alloc")]
-extern crate alloc;
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
@@ -173,6 +174,8 @@ impl<T> Store for VecStore<T> {
 
 #[cfg(feature = "alloc")]
 impl<T> VecStore<T> {
+    /// N should be actual capacity + 1
+    /// 1 extra slot is used as sentinal slot for internal index calc
     pub fn new(n: usize) -> Self {
         Self { slots: (0..n).map(|_| Slot::uninit()).collect() }
     }

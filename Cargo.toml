@@ -2,6 +2,12 @@
 name = "ferrisbuf"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+description = "Lightweight, lock-free SPSC and MPSC ring buffers for no_std environments"
+repository = "https://github.com/kapilpokhrel/ferrisbuf"
+readme = "src/README.md"
+keywords = ["ring-buffer", "spsc", "mpsc", "lock-free", "no-std"]
+categories = ["data-structures", "concurrency", "no-std", "embedded"]
 
 [target.'cfg(loom)'.dependencies]
 loom = "0.7"
@@ -10,6 +16,8 @@ loom = "0.7"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 
 [features]
+# Enables VecStore (heap-backed store). Disable for bare-metal with no heap:
+#   ferrisbuf = { version = "...", default-features = false }
 default = ["alloc"]
 alloc = []
 
